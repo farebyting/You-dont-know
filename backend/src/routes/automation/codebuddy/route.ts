@@ -38,16 +38,135 @@ function parseProxyString(raw) {
 import { spawn } from "child_process";
 import path from "path";
 import fs from "fs";
+import os from "os";
+import net from "net";
+import tls from "tls";
+import https from "https";
+import { SocksProxyAgent } from "socks-proxy-agent";
 import { v4 as uuidv4 } from "uuid";
 import crypto from "crypto";
 import { getSettings, updateSettings } from "../../../lib/localDb.js";
 import { getAmmailClientFromSettings } from "../../../lib/automation/ammailClient.js";
+// ── Proxy validation: TCP connect + CONNECT/TLS handshake ──────────────
+// Catches dead proxies (refused/timeout) and TLS-intercepting/MITM proxies
+// (SEC_ERROR_UNKNOWN_ISSUER) before they're passed to Camoufox.
+async function validateProxy(server, username, password, timeoutMs = 8000) {
+  let proxyUrl;
+  try {
+    proxyUrl = new URL(server);
+  } catch {
+    return false;
+  }
+  const host = proxyUrl.hostname;
+  const port = parseInt(proxyUrl.port, 10);
+  const protocol = proxyUrl.protocol.replace(":", "");
+  if (!host || !port) return false;
+
+  const IP_RE = /^(\d{1,3}\.){3}\d{1,3}$/;
+
+  const authPart = (username && password)
+    ? `${encodeURIComponent(username)}:${encodeURIComponent(password)}@`
+    : "";
+  const fullProxyUrl = `${protocol}://${authPart}${host}:${port}`;
+
+  // SOCKS proxies: use the available socks-proxy-agent for a real proxied GET.
+  if (protocol.startsWith("socks")) {
+    try {
+      const agent = new SocksProxyAgent(fullProxyUrl);
+      const ok = await new Promise((resolve, reject) => {
+        const req = https.get("https://api.ipify.org", { agent, timeout: timeoutMs }, (res) => {
+          if (res.statusCode !== 200) { res.destroy(); reject(new Error(`status ${res.statusCode}`)); return; }
+          let body = "";
+          res.on("data", (d) => { body += d.toString(); });
+          res.on("end", () => { IP_RE.test(body.trim()) ? resolve(true) : reject(new Error("non-IP body")); });
+        });
+        req.on("error", reject);
+        req.on("timeout", () => { req.destroy(new Error("proxy GET timeout")); });
+      });
+      return ok === true;
+    } catch {
+      return false;
+    }
+  }
+
+  // HTTP/HTTPS proxies: no https-proxy-agent available, so CONNECT tunnel to
+  // api.ipify.org:443 + TLS + a real GET, accepting 200 + IP-shaped body only.
+  try {
+    const ok = await new Promise((resolve, reject) => {
+      const socket = net.connect({ host, port });
+      const overall = setTimeout(() => { socket.destroy(); reject(new Error("Proxy test timeout")); }, timeoutMs);
+
+      socket.on("connect", () => {
+        let connectReq = "CONNECT api.ipify.org:443 HTTP/1.1\r\nHost: api.ipify.org:443\r\n";
+        if (username && password) {
+          const auth = Buffer.from(`${username}:${password}`).toString("base64");
+          connectReq += `Proxy-Authorization: Basic ${auth}\r\n`;
+        }
+        connectReq += "\r\n";
+        socket.write(connectReq);
+      });
+
+      let buf = "";
+      let tlsUpgraded = false;
+      let tlsSocket = null;
+      let respBuf = "";
+
+      socket.on("data", (data) => {
+        if (!tlsUpgraded) {
+          buf += data.toString();
+          if (buf.includes("\r\n\r\n")) {
+            const statusLine = buf.split("\r\n")[0];
+            if (!statusLine.includes("200")) {
+              clearTimeout(overall); socket.destroy(); reject(new Error(`CONNECT failed: ${statusLine}`)); return;
+            }
+            tlsUpgraded = true;
+            tlsSocket = tls.connect({ socket, servername: "api.ipify.org", rejectUnauthorized: true }, () => {
+              if (!tlsSocket.authorized) { clearTimeout(overall); tlsSocket.destroy(); reject(new Error("TLS unauthorized (MITM proxy)")); return; }
+              const getRequest = "GET / HTTP/1.1\r\nHost: api.ipify.org\r\nConnection: close\r\nUser-Agent: AMRouter-proxycheck/1.0\r\n\r\n";
+              tlsSocket.write(getRequest);
+            });
+            tlsSocket.on("data", (td) => {
+              respBuf += td.toString();
+              const sep = respBuf.indexOf("\r\n\r\n");
+              if (sep !== -1) {
+                const statusLine = respBuf.split("\r\n")[0];
+                const body = respBuf.slice(sep + 4);
+                if (statusLine.includes("200") && IP_RE.test(body.trim())) {
+                  clearTimeout(overall); tlsSocket.destroy(); resolve(true);
+                } else if (!statusLine.includes("200")) {
+                  clearTimeout(overall); tlsSocket.destroy(); reject(new Error(`ipify status: ${statusLine}`));
+                }
+                // else: 200 but body not yet IP-shaped — wait for more data
+              }
+            });
+            tlsSocket.on("end", () => {
+              const sep = respBuf.indexOf("\r\n\r\n");
+              if (sep !== -1) {
+                const statusLine = respBuf.split("\r\n")[0];
+                const body = respBuf.slice(sep + 4);
+                if (statusLine.includes("200") && IP_RE.test(body.trim())) { clearTimeout(overall); resolve(true); }
+                else { reject(new Error("non-IP / incomplete ipify body")); }
+              } else { reject(new Error("no ipify response")); }
+            });
+            tlsSocket.on("error", (err) => { clearTimeout(overall); reject(err); });
+          }
+        }
+      });
+      socket.on("error", (err) => { clearTimeout(overall); reject(err); });
+    });
+    return ok === true;
+  } catch {
+    return false;
+  }
+}
+
 import { 
   listCodeBuddyAccounts, getCodeBuddyAccount, insertCodeBuddyAccount,
   bulkDeleteCodeBuddyAccounts, deleteCodeBuddyAccount, markCodeBuddyRunning, markCodeBuddySuccess, markCodeBuddyError, markCanvaEnrolled,
   createCodeBuddyJob, getCodeBuddyJob, updateCodeBuddyJobStatus, updateCodeBuddyJobResult,
   createProviderConnection, getProviderConnections, updateProviderConnection,
-  deleteProviderConnectionByEmailAndProvider
+  deleteProviderConnectionByEmailAndProvider,
+  isEmailBurned, addEmailToBurnlist
 } from "../../../lib/db/index.js";
 
 // ── Human-like alias generator (ported from leoapi-main/app/store.py) ──
@@ -68,13 +187,13 @@ function generateHumanAlias() {
   const digits = (n) => Array.from({ length: n }, () => crypto.randomInt(10)).join("");
   const first = pick(_HUMAN_FIRST_NAMES);
   const style = crypto.randomInt(4);
-  const dLen = 2 + crypto.randomInt(3); // 2-4 digits
+  const dLen = 3 + crypto.randomInt(3); // 3-5 digits — wider space, fewer collisions
   if (style === 0) return `${first}${digits(dLen)}`;
   if (style === 1) return `${first}.${digits(dLen)}`;
   if (style === 2) return `${first}_${digits(dLen)}`;
   let second = pick(_HUMAN_FIRST_NAMES);
   while (second === first) second = pick(_HUMAN_FIRST_NAMES);
-  return `${first}.${second}${digits(1 + crypto.randomInt(3))}`;
+  return `${first}.${second}${digits(2 + crypto.randomInt(3))}`;
 }
 
 function generateStrongPassword(length = 16) {
@@ -89,6 +208,53 @@ function generateStrongPassword(length = 16) {
   // Fisher-Yates shuffle
   for (let i = chars.length - 1; i > 0; i--) {
     const j = crypto.randomInt(i + 1);
+    [chars[i], chars[j]] = [chars[j], chars[i]];
+  }
+  return chars.join("");
+}
+
+// Deterministic password per email address.
+//
+// WHY: A generated email can end up already registered at Cloudflare from an
+// earlier run (the prior DB row was deleted, but the CF account persists). If we
+// generate a fresh random password each time, that email logs in with a password
+// CF doesn't know → "Login gagal: password salah ... Akun CF ini mungkin sudah
+// ada dengan password berbeda." Deriving the password purely from the email
+// means a reused email always reproduces the exact password CF already has, so
+// the already-registered branch logs in successfully instead of failing.
+//
+// Same charset/structure as generateStrongPassword, so Cloudflare's password
+// policy (mixed case + digit + symbol, ≥8 chars) is always satisfied. Override
+// the secret via CF_ACCOUNT_PASSWORD_SECRET if you want one that isn't shipped
+// in the source.
+function derivePassword(email, length = 16) {
+  const secret = process.env.CF_ACCOUNT_PASSWORD_SECRET || "_amrouter_cf_account_pw_secret_v1";
+  const key = email.trim().toLowerCase();
+  const lower = "abcdefghijklmnopqrstuvwxyz";
+  const upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  const digit = "0123456789";
+  const symbol = "!@#$%^&*-_=+";
+  const all = lower + upper + digit + symbol;
+
+  // Build a long deterministic byte stream from HMAC-SHA256 chains keyed by the
+  // secret, seeded by the email. Reproducible across runs/processes.
+  const stream = [];
+  let block = crypto.createHmac("sha256", secret).update(key).digest();
+  while (stream.length < length * 8) {
+    block = crypto.createHmac("sha256", secret).update(block).update(key).digest();
+    for (const b of block) stream.push(b);
+  }
+  let idx = 0;
+  const next = () => stream[idx++ % stream.length];
+
+  // Guarantee one of each required class, then fill the rest — same shape as
+  // generateStrongPassword so CF accepts it.
+  const chars = [lower[next() % 26], upper[next() % 26], digit[next() % 10], symbol[next() % 12]];
+  for (let i = 4; i < length; i++) chars.push(all[next() % all.length]);
+
+  // Deterministic Fisher-Yates so the same email → same string, byte for byte.
+  for (let i = chars.length - 1; i > 0; i--) {
+    const j = next() % (i + 1);
     [chars[i], chars[j]] = [chars[j], chars[i]];
   }
   return chars.join("");
@@ -257,31 +423,56 @@ export async function POST_handler(req, res) {
 
       for (let i = 0; i < numCount; i++) {
         try {
-          // Retry up to 3x with different human aliases (collision handling)
-          let res = null;
+          // Generate a fresh inbox. Two layers of collision handling:
+          //   1. Ammail "alias exists" error → try a different alias.
+          //   2. Burn-list guard → even if Ammail silently returns an inbox we've
+          //      used before (or the alias happens to match a previously-generated
+          //      email), reject it and try again so we never reuse an email whose
+          //      CF account already persists with a known/unknown password.
+          let email = "";
+          let alias = "";
           let lastErr = null;
-          for (let attempt = 0; attempt < 3; attempt++) {
+          let claimed = false;
+          for (let attempt = 0; attempt < 6; attempt++) {
             const aliasTry = generateHumanAlias();
+            let res = null;
             try {
               res = await client.createInbox(aliasTry, domain || null);
-              break;
             } catch (err) {
               lastErr = err;
               const msg = String(err.message || err).toLowerCase();
-              // Alias collision — try a different one
               if (msg.includes("alias") && (msg.includes("exist") || msg.includes("taken") || msg.includes("conflict"))) {
-                continue;
+                continue; // alias collision at Ammail → regenerate
               }
-              break; // Other errors (auth, network) — stop retrying
+              break; // auth/network error — stop retrying
             }
+            if (!res || !res.inbox || !res.inbox.address) {
+              lastErr = lastErr || new Error("Gagal membuat inbox dari Ammail");
+              break;
+            }
+            const candEmail = String(res.inbox.address).trim();
+            const candAlias = res.inbox.alias || aliasTry;
+            // Burn-list check: never reuse an email we've ever generated.
+            if (await isEmailBurned(candEmail)) {
+              lastErr = new Error(`email_reused: ${candEmail}`);
+              continue; // try a fresh alias
+            }
+            email = candEmail;
+            alias = candAlias;
+            claimed = true;
+            break;
           }
-          if (!res || !res.inbox || !res.inbox.address) {
+          if (!claimed) {
             throw lastErr || new Error("Gagal membuat inbox dari Ammail");
           }
 
-          const email = res.inbox.address;
-          const alias = res.inbox.alias;
-          const password = generateStrongPassword(16);
+          // Record this email permanently BEFORE inserting the account row, so
+          // the burn-list survives even if the row is later deleted.
+          await addEmailToBurnlist(email, alias, targetProvider);
+
+          // Deterministic per email: a reused email reproduces the password CF
+          // already has, so already-registered accounts log in successfully.
+          const password = derivePassword(email, 16);
 
           const profilesDir = path.resolve(process.cwd(), `profiles/${targetProvider}`);
           const safeEmail = email.replace("@", "_at_").replace(/[^a-z0-9._-]+/g, "_");
@@ -815,7 +1006,12 @@ function executeCodeBuddySignup(accountId, jobId, idx, settings) {
         return reject(new Error("Leonardo invite link belum di-set di Settings."));
       }
 
-      const venvPython = path.resolve(process.cwd(), ".venv/bin/python");
+      const isWin = os.platform() === "win32";
+      const venvPathWin = path.resolve(process.cwd(), ".venv/Scripts/python.exe");
+      const venvPathUnix = path.resolve(process.cwd(), ".venv/bin/python");
+      const venvPython = isWin
+        ? (fs.existsSync(venvPathWin) ? venvPathWin : "python")
+        : (fs.existsSync(venvPathUnix) ? venvPathUnix : "python3");
       const scriptPath = isLeonardo 
         ? path.resolve(process.cwd(), "src/automation/leonardo_signup.py")
         : isWeavy
@@ -902,17 +1098,37 @@ function executeCodeBuddySignup(accountId, jobId, idx, settings) {
             if (!global._codebuddyState.proxyRoundRobinIdx) {
               global._codebuddyState.proxyRoundRobinIdx = 0;
             }
-            const idx = global._codebuddyState.proxyRoundRobinIdx % pool.length;
-            global._codebuddyState.proxyRoundRobinIdx = (idx + 1) % pool.length;
-            const chosen = pool[idx];
-            const parsed = parseProxyString(chosen);
-            if (parsed) {
+            // Validate proxies before use: try up to min(pool, 15) proxies
+            // until one passes TCP + TLS checks. This avoids feeding dead or
+            // TLS-intercepting (MITM) proxies to Camoufox which causes
+            // InvalidProxy / SEC_ERROR_UNKNOWN_ISSUER crashes.
+            const maxAttempts = Math.min(pool.length, 15);
+            let proxyFound = false;
+            for (let attempt = 0; attempt < maxAttempts; attempt++) {
+              const idx = global._codebuddyState.proxyRoundRobinIdx % pool.length;
+              global._codebuddyState.proxyRoundRobinIdx = (idx + 1) % pool.length;
+              const chosen = pool[idx];
+              const parsed = parseProxyString(chosen);
+              if (!parsed) {
+                console.error(`[proxy] Could not parse (slot ${idx}):`, chosen);
+                continue;
+              }
+
+              const valid = await validateProxy(parsed.server, parsed.username, parsed.password);
+              if (!valid) {
+                console.log(`[proxy] Skipping dead/bad proxy (slot ${idx}/${pool.length}): ${parsed.server}`);
+                continue;
+              }
+
               args.push(`--proxy-server=${parsed.server}`);
               if (parsed.username) args.push(`--proxy-user=${parsed.username}`);
               if (parsed.password) args.push(`--proxy-pass=${parsed.password}`);
-              console.log(`[proxy] Using (slot ${idx}/${pool.length}): ${parsed.server} (auth: ${!!parsed.username})`);
-            } else {
-              console.error("[proxy] Could not parse proxy string:", chosen);
+              console.log(`[proxy] Using (slot ${idx}/${pool.length}): ${parsed.server} (auth: ${!!parsed.username}) [validated in ${attempt + 1} attempt(s)]`);
+              proxyFound = true;
+              break;
+            }
+            if (!proxyFound) {
+              console.error(`[proxy] No working proxy found after ${maxAttempts} attempts — running without proxy`);
             }
           }
         } catch (e) {

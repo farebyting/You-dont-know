@@ -18,6 +18,7 @@ import urllib.request
 import urllib.parse
 import urllib.error
 from pathlib import Path
+from contextlib import contextmanager
 
 # ── Stdout JSON helpers ────────────────────────────────────────────────────────
 def emit(obj):
@@ -595,6 +596,46 @@ def extract_global_api_key(page, password, ammail_base_url="", ammail_api_key=""
         log_step(f"extract_global_api_key error: {e}")
     return None
 
+# ── Browser launch with dead-proxy fallback ────────────────────────────────────
+@contextmanager
+def _browser_with_fallback(launch_kwargs, proxy_dict, make_camoufox):
+    """Launch browser; fall back to direct (no proxy) if the proxy is dead at
+    __enter__ time — Camoufox lazily runs public_ip() through the proxy when
+    geoip=True, raising InvalidProxy THERE, not at construction."""
+    active_ctx = None
+    browser = None
+    try:
+        ctx = make_camoufox(dict(launch_kwargs))
+        browser = ctx.__enter__()
+        active_ctx = ctx
+    except Exception as e:
+        is_proxy_err = (type(e).__name__ == "InvalidProxy") or any(
+            k in str(e) for k in ("InvalidProxy", "Tunnel connection",
+                                  "Failed to connect to proxy", "ProxyError"))
+        if proxy_dict and is_proxy_err:
+            log_step(f"Proxy dead ({proxy_dict.get('server','?')}) — fallback tanpa proxy")
+            kw = dict(launch_kwargs)
+            kw.pop("proxy", None)
+            kw.pop("geoip", None)
+            try:
+                active_ctx.__exit__(None, None, None)
+            except Exception:
+                pass
+            active_ctx = None
+            ctx2 = make_camoufox(kw)
+            browser = ctx2.__enter__()
+            active_ctx = ctx2
+        else:
+            raise
+    try:
+        yield browser
+    finally:
+        if active_ctx is not None:
+            try:
+                active_ctx.__exit__(None, None, None)
+            except Exception:
+                pass
+
 # ── Main ───────────────────────────────────────────────────────────────────────
 def main():
     parser = argparse.ArgumentParser()
@@ -629,6 +670,7 @@ def main():
     # Import Camoufox (same as weavy_signup.py)
     try:
         from camoufox.sync_api import Camoufox
+        from camoufox.exceptions import InvalidProxy
     except ImportError:
         die("Camoufox tidak terinstall. Jalankan: pip install camoufox && python -m camoufox fetch")
 
@@ -681,28 +723,34 @@ def main():
                 kw.pop("locale", None)
                 return Camoufox(**kw)
 
-    try:
-        browser_ctx = _make_camoufox(dict(launch_kwargs))
-    except Exception as _pe:
-        _ps = str(_pe)
-        if proxy_dict and any(k in _ps for k in ("InvalidProxy","Tunnel connection","Failed to connect to proxy","ProxyError")):
-            log_step(f"Proxy dead ({proxy_dict.get('server','?')}) — fallback tanpa proxy")
-            launch_kwargs.pop("proxy", None)
-            launch_kwargs.pop("geoip", None)
-            browser_ctx = _make_camoufox(dict(launch_kwargs))
-        else:
-            raise
-
-    with browser_ctx as browser:
+    with _browser_with_fallback(launch_kwargs, proxy_dict, _make_camoufox) as browser:
         page = browser.new_page()
         page.set_viewport_size({"width": 1920, "height": 1080})
 
         # ── Step 1: Open Cloudflare signup ────────────────────────────────────
         log_step("Membuka halaman registrasi Cloudflare...")
-        try:
-            page.goto("https://dash.cloudflare.com/sign-up", wait_until="domcontentloaded", timeout=30000)
-        except Exception:
-            page.goto("https://dash.cloudflare.com/sign-up", wait_until="load", timeout=30000)
+        for _signup_goto_attempt in range(3):
+            try:
+                page.goto("https://dash.cloudflare.com/sign-up",
+                          wait_until="domcontentloaded", timeout=30000)
+                break
+            except Exception as _sge:
+                _sge_s = str(_sge)
+                if ("NS_BINDING_ABORTED" in _sge_s or "net::ERR_ABORTED" in _sge_s
+                        or "NS_ERROR_CONNECTION_REFUSED" in _sge_s
+                        or "net::ERR_CONNECTION_REFUSED" in _sge_s):
+                    log_step(f"Signup goto aborted/refused (attempt {_signup_goto_attempt+1}), retry...")
+                    try:
+                        page.wait_for_load_state("domcontentloaded", timeout=10000)
+                        break
+                    except Exception:
+                        time.sleep(2)
+                else:
+                    log_step(f"Signup goto error: {_sge}")
+                    raise
+        else:
+            log_step("Signup goto gagal setelah 3 percobaan (connection refused)")
+            raise RuntimeError("Signup page unreachable after 3 attempts (connection refused)")
 
         wait_for_cf_clearance(page, timeout=30)
         time.sleep(random.uniform(1.5, 2.5))
