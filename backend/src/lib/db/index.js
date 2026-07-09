@@ -176,6 +176,7 @@ export {
   listCodeBuddyAccounts, getCodeBuddyAccount, insertCodeBuddyAccount,
   bulkDeleteCodeBuddyAccounts, deleteCodeBuddyAccount, markCodeBuddyRunning,
   markCodeBuddySuccess, markCodeBuddyError, markCanvaEnrolled,
+  isEmailBurned, addEmailToBurnlist, seedBurnlistFromAccounts,
   createCodeBuddyJob, getCodeBuddyJob, updateCodeBuddyJobStatus, updateCodeBuddyJobResult,
   insertAmmailOtp, findLatestAmmailOtp, markAmmailOtpUsed, listAmmailOtps,
   getAmmailOtp, deleteAmmailOtp, deleteAmmailOtpsBulk

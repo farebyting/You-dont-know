@@ -91,7 +91,7 @@ export async function buildAutoRouter(): Promise<Router> {
   let mounted = 0;
 
   for (const file of routeFiles) {
-    const rel = relative(ROUTES_DIR, file);
+    const rel = relative(ROUTES_DIR, file).replace(/\\/g, "/");
     const pathPart = rel.replace(/\/route\.[jt]s$/, "");
     const isCatchAll = hasCatchAll(pathPart);
     const expressPath: string | RegExp = isCatchAll
@@ -180,7 +180,7 @@ export async function buildAutoRouter(): Promise<Router> {
 
   if (process.env.DEBUG_ROUTES) {
     console.log('[router] Mounted paths:', routeFiles.map(f => {
-      const rel = relative(ROUTES_DIR, f);
+      const rel = relative(ROUTES_DIR, f).replace(/\\/g, "/");
       const pp = rel.replace(/\/route\.[jt]s$/, '');
       return '/' + pp.split('/').map(nextToExpress).join('/');
     }));

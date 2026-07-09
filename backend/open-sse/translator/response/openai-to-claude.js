@@ -14,7 +14,113 @@ function sanitizeToolArgs(toolName, argsJson) {
     if (name === "Read") sanitizeReadArgs(args);
     return JSON.stringify(args);
   } catch {
-    return argsJson;
+    // JSON.parse failed — likely truncated by token limits.
+    // Try to repair common truncation patterns before giving up.
+    const repaired = tryRepairJson(argsJson);
+    if (repaired !== null) {
+      try {
+        const args = JSON.parse(repaired);
+        const name = toolName.startsWith(CLAUDE_OAUTH_TOOL_PREFIX)
+          ? toolName.slice(CLAUDE_OAUTH_TOOL_PREFIX.length)
+          : toolName;
+        if (name === "Read") sanitizeReadArgs(args);
+        return JSON.stringify(args);
+      } catch {
+        // Fall through to return empty object
+      }
+    }
+    // Last resort: return empty object so the client gets valid JSON.
+    // Better to have an empty tool call than a crash.
+    console.warn(`[sanitizeToolArgs] Unrepairable tool args (${argsJson.length} bytes) for "${toolName}": ${argsJson.substring(0, 200)}`);
+    return "{}";
+  }
+}
+
+// Attempt to repair common JSON truncation patterns:
+// - Truncated string values (missing closing quotes)
+// - Missing closing braces/brackets
+// Strategy: find the last comma at root-object depth and truncate there,
+// then close all open structures. This reliably handles mid-value and mid-key truncation.
+function tryRepairJson(str) {
+  if (!str || typeof str !== "string") return null;
+  let s = str.trim();
+  if (!s.startsWith("{")) return null;
+
+  try {
+    JSON.parse(s);
+    return s;
+  } catch {
+    // Continue to repair
+  }
+
+  // Walk the string tracking depth and string state.
+  // Find the last comma at depth 1 (root object level) that comes after a complete value.
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  let lastCompleteComma = -1;
+
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (escaped) { escaped = false; continue; }
+    if (ch === "\\") { escaped = true; continue; }
+    if (ch === '"') { inString = !inString; continue; }
+    if (inString) continue;
+    if (ch === "{" || ch === "[") depth++;
+    else if (ch === "}" || ch === "]") depth--;
+    else if (ch === "," && depth === 1) {
+      // This comma is at root level — everything before it is a complete key-value pair
+      lastCompleteComma = i;
+    }
+  }
+
+  if (lastCompleteComma >= 0) {
+    // Truncate to just after the last complete comma, then remove the trailing comma
+    s = s.substring(0, lastCompleteComma);
+  } else {
+    // No complete key-value pair found — the only option is to return empty object
+    // Try truncating to just the opening brace
+    s = "{";
+  }
+
+  // Close any remaining open structures
+  depth = 0;
+  inString = false;
+  escaped = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (escaped) { escaped = false; continue; }
+    if (ch === "\\") { escaped = true; continue; }
+    if (ch === '"') { inString = !inString; continue; }
+    if (inString) continue;
+    if (ch === "{" || ch === "[") depth++;
+    else if (ch === "}" || ch === "]") depth--;
+  }
+
+  // If still in a string, close it
+  if (inString) s += '"';
+
+  // Recount depth after potential string closure
+  depth = 0;
+  inString = false;
+  escaped = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (escaped) { escaped = false; continue; }
+    if (ch === "\\") { escaped = true; continue; }
+    if (ch === '"') { inString = !inString; continue; }
+    if (inString) continue;
+    if (ch === "{" || ch === "[") depth++;
+    else if (ch === "}" || ch === "]") depth--;
+  }
+
+  s += "}".repeat(Math.max(0, depth));
+
+  try {
+    JSON.parse(s);
+    return s;
+  } catch {
+    return null;
   }
 }
 
@@ -216,6 +322,10 @@ export function openaiToClaudeResponse(chunk, state) {
 
   // Finish
   if (choice.finish_reason) {
+    // Guard against duplicate finish chunks — some providers (e.g. Cloudflare)
+    // send two chunks with finish_reason, which would duplicate all finish events.
+    if (state.finishReason) return results.length > 0 ? results : null;
+
     stopThinkingBlock(state, results);
     stopTextBlock(state, results);
 

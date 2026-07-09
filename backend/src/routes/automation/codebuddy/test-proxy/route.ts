@@ -1,17 +1,19 @@
 
 import { spawnSync } from "child_process";
 import path from "path";
+import fs from "fs";
+import os from "os";
 
 const SCRIPT = path.join(process.cwd(), "src/automation/test_proxy.py");
 
 // Find venv python
 function getVenvPython() {
-  const venvPy = path.join(process.cwd(), ".venv/bin/python3");
-  try {
-    const r = spawnSync(venvPy, ["--version"], { timeout: 3000 });
-    if (r.status === 0) return venvPy;
-  } catch {}
-  return "python3";
+  const isWin = os.platform() === "win32";
+  const venvPathWin = path.resolve(process.cwd(), ".venv/Scripts/python.exe");
+  const venvPathUnix = path.resolve(process.cwd(), ".venv/bin/python");
+  if (isWin && fs.existsSync(venvPathWin)) return venvPathWin;
+  if (!isWin && fs.existsSync(venvPathUnix)) return venvPathUnix;
+  return isWin ? "python" : "python3";
 }
 
 export async function POST_handler(req, res) {

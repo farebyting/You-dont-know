@@ -991,6 +991,51 @@ function CodeBuddyTab() {
               >▶ Run Selected</button>
               <span className="text-text-muted">·</span>
               <button
+                onClick={() => {
+                  const selected = accounts.filter(a => selectedIds.has(a.id));
+                  if (selected.length === 0) return;
+                  const sections = { ready: [], pending: [], failed: [], running: [], other: [] };
+                  selected.forEach(a => {
+                    const k = sections[a.api_key_status] ? a.api_key_status : "other";
+                    const line = a.api_key
+                      ? `${a.api_key}  # ${a.email}`
+                      : `—  # ${a.email}  [status: ${a.api_key_status || "none"}]`;
+                    sections[k].push(line);
+                  });
+                  const parts = [];
+                  if (sections.ready.length) {
+                    parts.push("# === READY (ready to use) ===");
+                    parts.push(sections.ready.join("\n"));
+                  }
+                  if (sections.pending.length) {
+                    parts.push("\n# === PENDING (still processing) ===");
+                    parts.push(sections.pending.join("\n"));
+                  }
+                  if (sections.failed.length) {
+                    parts.push("\n# === FAILED (need retry) ===");
+                    parts.push(sections.failed.join("\n"));
+                  }
+                  if (sections.running.length) {
+                    parts.push("\n# === RUNNING ===");
+                    parts.push(sections.running.join("\n"));
+                  }
+                  if (sections.other.length) {
+                    parts.push("\n# === OTHER ===");
+                    parts.push(sections.other.join("\n"));
+                  }
+                  const text = parts.join("\n").trim();
+                  navigator.clipboard.writeText(text).then(() => {
+                    const toast = document.createElement("div");
+                    toast.textContent = `✓ Copied ${selected.length} keys (${sections.ready.length} ready)`;
+                    toast.style.cssText = "position:fixed;bottom:20px;right:20px;background:#10b981;color:white;padding:8px 14px;border-radius:8px;font-size:12px;font-weight:600;z-index:9999;box-shadow:0 4px 12px rgba(0,0,0,0.3)";
+                    document.body.appendChild(toast);
+                    setTimeout(() => toast.remove(), 2500);
+                  }).catch(() => alert("Copy failed — clipboard blocked."));
+                }}
+                className="text-green-400 hover:text-green-300 font-semibold"
+              >⧉ Copy Bulk</button>
+              <span className="text-text-muted">·</span>
+              <button
                 onClick={() => handleBulkDelete(null, [...selectedIds])}
                 className="text-red-400 hover:text-red-300 font-semibold"
               >🗑 Delete Selected</button>

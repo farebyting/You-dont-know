@@ -36,7 +36,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   const sourceFormat = sourceFormatOverride || detectFormat(body);
 
   // Check for bypass patterns (warmup, skip, cc naming)
-  const bypassResponse = handleBypassRequest(body, model, userAgent, ccFilterNaming);
+  const bypassResponse = await handleBypassRequest(body, model, userAgent, ccFilterNaming);
   if (bypassResponse) return bypassResponse;
 
   const alias = PROVIDER_ID_TO_ALIAS[provider] || provider;
@@ -94,7 +94,7 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     log?.debug?.("PASSTHROUGH", `${clientTool} → ${provider} | native lossless`);
     translatedBody = { ...body, model: upstreamModel };
   } else {
-    translatedBody = translateRequest(sourceFormat, targetFormat, upstreamModel, body, stream, credentials, provider, reqLogger, stripList, connectionId, clientTool);
+    translatedBody = await translateRequest(sourceFormat, targetFormat, upstreamModel, body, stream, credentials, provider, reqLogger, stripList, connectionId, clientTool);
     if (!translatedBody) {
       trackPendingRequest(model, provider, connectionId, false, true);
       return createErrorResult(HTTP_STATUS.BAD_REQUEST, `Failed to translate request for ${sourceFormat} → ${targetFormat}`);
@@ -143,9 +143,14 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
 
   // Cloudflare Workers AI: cap max_tokens to prevent runaway reasoning output.
   // Free tier has ~75s execution limit. Cap output tokens only — do NOT truncate messages.
+  // Reasoning models with tools need a higher cap — 4096 was too low and caused
+  // truncated tool-call arguments JSON, leading to "input JSON failed to parse" on the client.
   if (provider === "cloudflare-ai") {
     const isReasoningModel = stripList?.includes("thinking");
-    const cfMaxTokens = isReasoningModel ? 4096 : 8192;
+    const hasTools = Array.isArray(translatedBody.tools) && translatedBody.tools.length > 0;
+    const cfMaxTokens = isReasoningModel
+      ? (hasTools ? 32768 : 16384)
+      : 8192;
     if (!translatedBody.max_tokens || translatedBody.max_tokens > cfMaxTokens) {
       translatedBody.max_tokens = cfMaxTokens;
     }
@@ -303,6 +308,13 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     const errMsg = formatProviderError(error, provider, model, HTTP_STATUS.BAD_GATEWAY);
     console.log(`${COLORS.red}[ERROR] ${errMsg}${COLORS.reset}`);
     return createErrorResult(HTTP_STATUS.BAD_GATEWAY, errMsg);
+  }
+
+  // Defensive: executor returned without a valid response object
+  if (!providerResponse || typeof providerResponse.status !== "number") {
+    trackPendingRequest(model, provider, connectionId, false, true);
+    appendRequestLog({ model, provider, connectionId, status: "FAILED 502" }).catch(() => { });
+    return createErrorResult(HTTP_STATUS.BAD_GATEWAY, `Executor returned invalid response for ${provider}/${model}`);
   }
 
   // Handle 401/403 - try token refresh (skip for noAuth providers)

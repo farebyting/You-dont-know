@@ -26,6 +26,173 @@ function normalizeFormData(data = {}) {
   };
 }
 
+// ── Scraper Progress Panel Component ───────────────────────────────────
+const PHASE_LABELS = {
+  idle: "Idle",
+  starting: "Starting...",
+  "checking-binary": "Checking binary...",
+  "checking-config": "Checking config...",
+  running: "Running scraper...",
+  "reading-output": "Reading output files...",
+  importing: "Importing to database...",
+  done: "Done",
+  error: "Error",
+};
+
+const PHASE_STEPS = [
+  "checking-binary",
+  "checking-config",
+  "running",
+  "reading-output",
+  "importing",
+  "done",
+];
+
+function ScraperPanel({ status, logRef }) {
+  const isActive = status.active;
+  const phaseIdx = PHASE_STEPS.indexOf(status.phase);
+  const stats = status.stats || {};
+  const duration = status.startedAt
+    ? ((status.finishedAt || Date.now()) - status.startedAt) / 1000
+    : 0;
+
+  const logs = status.logs || [];
+
+  return (
+    <Card>
+      <div className="flex flex-col gap-4">
+        {/* Header */}
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <div className="flex items-center gap-2">
+            <span
+              className="material-symbols-outlined text-[22px]"
+              style={isActive ? { animation: "spin 1.5s linear infinite" } : undefined}
+            >
+              {isActive ? "progress_activity" : status.phase === "done" ? "check_circle" : "error"}
+            </span>
+            <h3 className="text-sm font-semibold">
+              Proxy Scraper {isActive ? "Running" : status.phase === "done" ? "Complete" : "Failed"}
+            </h3>
+            <Badge variant={isActive ? "default" : status.phase === "done" ? "success" : "error"} size="sm">
+              {PHASE_LABELS[status.phase] || status.phase}
+            </Badge>
+          </div>
+          <div className="flex items-center gap-3 text-xs text-text-muted">
+            <span>{duration.toFixed(1)}s</span>
+            <span>·</span>
+            <span>{logs.length} logs</span>
+          </div>
+        </div>
+
+        {/* Phase Progress Steps */}
+        <div className="flex items-center gap-1 flex-wrap">
+          {PHASE_STEPS.map((step, i) => {
+            const isDone = phaseIdx > i || (status.phase === "done");
+            const isCurrent = status.phase === step && isActive;
+            const isError = status.phase === "error" && i === phaseIdx;
+            return (
+              <div key={step} className="flex items-center gap-1">
+                {i > 0 && (
+                  <span
+                    className={`h-px w-4 ${isDone || isCurrent ? "bg-primary" : "bg-black/10 dark:bg-white/10"}`}
+                  />
+                )}
+                <div
+                  className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium transition-all ${
+                    isError
+                      ? "bg-red-500/10 text-red-500"
+                      : isCurrent
+                      ? "bg-primary/10 text-primary"
+                      : isDone
+                      ? "bg-green-500/10 text-green-600 dark:text-green-400"
+                      : "bg-black/5 text-text-muted dark:bg-white/5"
+                  }`}
+                >
+                  <span
+                    className="material-symbols-outlined text-[14px]"
+                    style={isCurrent ? { animation: "spin 1.5s linear infinite" } : undefined}
+                  >
+                    {isError ? "error" : isDone ? "check" : isCurrent ? "progress_activity" : "radio_button_unchecked"}
+                  </span>
+                  {PHASE_LABELS[step]}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Stats Row */}
+        {(stats.total > 0 || status.phase === "done") && (
+          <div className="grid grid-cols-4 gap-2">
+            <div className="rounded-lg border border-black/5 bg-black/[0.02] p-2.5 text-center dark:border-white/5 dark:bg-white/[0.02]">
+              <p className="text-lg font-bold text-text-main">{stats.total || 0}</p>
+              <p className="text-[11px] text-text-muted">Total Found</p>
+            </div>
+            <div className="rounded-lg border border-green-500/10 bg-green-500/5 p-2.5 text-center">
+              <p className="text-lg font-bold text-green-600 dark:text-green-400">{stats.created || 0}</p>
+              <p className="text-[11px] text-text-muted">Imported</p>
+            </div>
+            <div className="rounded-lg border border-black/5 bg-black/[0.02] p-2.5 text-center dark:border-white/5 dark:bg-white/[0.02]">
+              <p className="text-lg font-bold text-text-main">{stats.skipped || 0}</p>
+              <p className="text-[11px] text-text-muted">Skipped (dup)</p>
+            </div>
+            <div className="rounded-lg border border-red-500/10 bg-red-500/5 p-2.5 text-center">
+              <p className="text-lg font-bold text-red-500">{stats.failed || 0}</p>
+              <p className="text-[11px] text-text-muted">Failed</p>
+            </div>
+          </div>
+        )}
+
+        {/* Live Log Console */}
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-text-muted">Live Logs</span>
+            <span className="text-[10px] text-text-muted">auto-scroll</span>
+          </div>
+          <div
+            ref={logRef}
+            className="max-h-[280px] min-h-[140px] overflow-y-auto rounded-lg border border-black/10 bg-zinc-950 p-3 font-mono text-[11px] leading-relaxed dark:border-white/10"
+          >
+            {logs.length === 0 ? (
+              <span className="text-zinc-600">Waiting for output...</span>
+            ) : (
+              logs.map((log, i) => {
+                const time = new Date(log.t).toLocaleTimeString([], { hour12: false });
+                let colorClass = "text-zinc-400";
+                if (log.level === "ok") colorClass = "text-green-400";
+                else if (log.level === "error") colorClass = "text-red-400";
+                else if (log.level === "warn") colorClass = "text-yellow-400";
+                else if (log.level === "info") colorClass = "text-blue-400";
+                else if (log.level === "binary") colorClass = "text-zinc-500";
+                else if (log.level === "binary-err") colorClass = "text-orange-400";
+                return (
+                  <div key={i} className="flex gap-2 hover:bg-white/5 rounded px-0.5">
+                    <span className="shrink-0 text-zinc-700">{time}</span>
+                    <span className={`shrink-0 font-bold uppercase ${colorClass}`}>
+                      {log.level === "binary" ? "BIN" : log.level === "binary-err" ? "ERR" : log.level.slice(0, 4)}
+                    </span>
+                    <span className={`break-all ${colorClass}`}>{log.message}</span>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+
+        {/* Error message */}
+        {status.phase === "error" && status.error && (
+          <div className="rounded-lg border border-red-500/20 bg-red-500/5 p-3">
+            <div className="flex items-start gap-2">
+              <span className="material-symbols-outlined text-[18px] text-red-500 shrink-0">error</span>
+              <p className="text-xs text-red-500">{status.error}</p>
+            </div>
+          </div>
+        )}
+      </div>
+    </Card>
+  );
+}
+
 export default function ProxyPoolsPage() {
   const [proxyPools, setProxyPools] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -45,6 +212,10 @@ export default function ProxyPoolsPage() {
   const [importing, setImporting] = useState(false);
   const [deploying, setDeploying] = useState(false);
   const [testingId, setTestingId] = useState(null);
+  const [scraping, setScraping] = useState(false);
+  const [scraperStatus, setScraperStatus] = useState(null);
+  const scraperPollRef = useRef(null);
+  const scraperLogRef = useRef(null);
   const [selectedIds, setSelectedIds] = useState([]);
   const [healthChecking, setHealthChecking] = useState(false);
   const [healthProgress, setHealthProgress] = useState({ current: 0, total: 0 });
@@ -446,6 +617,74 @@ export default function ProxyPoolsPage() {
     }
   };
 
+  const pollScraperStatus = useCallback(async () => {
+    try {
+      const res = await fetch("/api/proxy-pools/scraper-status", { cache: "no-store" });
+      const data = await res.json();
+      if (res.ok) {
+        setScraperStatus(data);
+        if (!data.active) {
+          // Scraper finished — stop polling
+          if (scraperPollRef.current) {
+            clearInterval(scraperPollRef.current);
+            scraperPollRef.current = null;
+          }
+          setScraping(false);
+          // Refresh proxy pools list
+          fetchProxyPools();
+          // Notify on completion
+          if (data.phase === "done") {
+            const s = data.stats || {};
+            notify.success(`Scraper done! Created ${s.created || 0}, Skipped ${s.skipped || 0}, Failed ${s.failed || 0}`);
+          } else if (data.phase === "error") {
+            notify.error(`Scraper failed: ${data.error || "unknown error"}`);
+          }
+        }
+        // Auto-scroll log panel
+        if (scraperLogRef.current) {
+          scraperLogRef.current.scrollTop = scraperLogRef.current.scrollHeight;
+        }
+      }
+    } catch (e) {
+      console.log("Error polling scraper status:", e);
+    }
+  }, [fetchProxyPools, notify]);
+
+  // Check scraper status on mount (in case it's already running from a previous session)
+  useEffect(() => {
+    pollScraperStatus();
+    return () => {
+      if (scraperPollRef.current) {
+        clearInterval(scraperPollRef.current);
+        scraperPollRef.current = null;
+      }
+    };
+  }, [pollScraperStatus]);
+
+  const handleRunScraper = async () => {
+    setScraping(true);
+    try {
+      const res = await fetch("/api/proxy-pools", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "run-scraper" }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        // Start polling for status
+        pollScraperStatus();
+        scraperPollRef.current = setInterval(pollScraperStatus, 1500);
+      } else {
+        notify.error(data.error || "Failed to start scraper");
+        setScraping(false);
+      }
+    } catch (error) {
+      console.log("Error starting scraper:", error);
+      notify.error("Failed to start scraper");
+      setScraping(false);
+    }
+  };
+
   const parseProxyLine = (line) => {
     const trimmed = line.trim();
     if (!trimmed) return null;
@@ -628,12 +867,26 @@ export default function ProxyPoolsPage() {
             )}
           </div>
 
+          <Button
+            size="sm"
+            variant="secondary"
+            icon={scraping ? "progress_activity" : "autorenew"}
+            onClick={handleRunScraper}
+            disabled={scraping}
+          >
+            {scraping ? "Scraping..." : "Scrape & Check"}
+          </Button>
           <Button size="sm" variant="secondary" icon="upload" onClick={openBatchImportModal}>
             Batch Import
           </Button>
           <Button size="sm" icon="add" onClick={openCreateModal}>Add Proxy Pool</Button>
         </div>
       </div>
+
+      {/* Scraper Progress Panel */}
+      {scraperStatus && (scraperStatus.active || scraperStatus.phase === "done" || scraperStatus.phase === "error") && (
+        <ScraperPanel status={scraperStatus} logRef={scraperLogRef} />
+      )}
 
       <Card>
         <div className="mb-4 flex flex-wrap items-center gap-2">

@@ -2,6 +2,7 @@
 import { spawn } from "child_process";
 import path from "path";
 import fs from "fs";
+import os from "os";
 import { v4 as uuidv4 } from "uuid";
 
 // Parse any proxy string format → { server, username, password }
@@ -173,7 +174,12 @@ function executeCodeBuddySignupSingle(accountId, jobId, settings) {
         return reject(new Error("Leonardo invite link belum di-set di Settings."));
       }
 
-      const venvPython = path.resolve(process.cwd(), ".venv/bin/python");
+      const isWin = os.platform() === "win32";
+      const venvPathWin = path.resolve(process.cwd(), ".venv/Scripts/python.exe");
+      const venvPathUnix = path.resolve(process.cwd(), ".venv/bin/python");
+      const venvPython = isWin
+        ? (fs.existsSync(venvPathWin) ? venvPathWin : "python")
+        : (fs.existsSync(venvPathUnix) ? venvPathUnix : "python3");
       const scriptPath = isLeonardo
         ? path.resolve(process.cwd(), "src/automation/leonardo_signup.py")
         : isWeavy

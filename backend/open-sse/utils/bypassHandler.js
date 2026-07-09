@@ -8,7 +8,7 @@ import { formatSSE } from "./stream.js";
  * Check for bypass patterns - return fake response without calling provider
  * Only works for Claude CLI requests
  */
-export function handleBypassRequest(body, model, userAgent = "", ccFilterNaming = false) {
+export async function handleBypassRequest(body, model, userAgent = "", ccFilterNaming = false) {
   if (!userAgent.includes("claude-cli")) return null;
   if (!body.messages?.length) return null;
 
@@ -82,13 +82,13 @@ export function handleBypassRequest(body, model, userAgent = "", ccFilterNaming 
     const title = userText.trim().split(/\s+/).slice(0, 3).join(" ");
     const namingText = JSON.stringify({ isNewTopic: true, title });
     return stream
-      ? createStreamingResponse(sourceFormat, model, namingText)
-      : createNonStreamingResponse(sourceFormat, model, namingText);
+      ? await createStreamingResponse(sourceFormat, model, namingText)
+      : await createNonStreamingResponse(sourceFormat, model, namingText);
   }
 
   return stream 
-    ? createStreamingResponse(sourceFormat, model)
-    : createNonStreamingResponse(sourceFormat, model);
+    ? await createStreamingResponse(sourceFormat, model)
+    : await createNonStreamingResponse(sourceFormat, model);
 }
 
 const DEFAULT_BYPASS_TEXT = "CLI Command Execution: Clear Terminal";
@@ -125,7 +125,7 @@ function createOpenAIResponse(model, text = DEFAULT_BYPASS_TEXT) {
  * Create non-streaming response with translation
  * Use translator to convert OpenAI → sourceFormat
  */
-function createNonStreamingResponse(sourceFormat, model, text) {
+async function createNonStreamingResponse(sourceFormat, model, text) {
   const openaiResponse = createOpenAIResponse(model, text);
 
   // If sourceFormat is OpenAI, return directly
@@ -149,14 +149,14 @@ function createNonStreamingResponse(sourceFormat, model, text) {
   const allTranslated = [];
 
   for (const chunk of openaiChunks) {
-    const translated = translateResponse(FORMATS.OPENAI, sourceFormat, chunk, state);
+    const translated = await translateResponse(FORMATS.OPENAI, sourceFormat, chunk, state);
     if (translated?.length > 0) {
       allTranslated.push(...translated);
     }
   }
 
   // Flush remaining
-  const flushed = translateResponse(FORMATS.OPENAI, sourceFormat, null, state);
+  const flushed = await translateResponse(FORMATS.OPENAI, sourceFormat, null, state);
   if (flushed?.length > 0) {
     allTranslated.push(...flushed);
   }
@@ -179,7 +179,7 @@ function createNonStreamingResponse(sourceFormat, model, text) {
  * Create streaming response with translation
  * Use translator to convert OpenAI chunks → sourceFormat
  */
-function createStreamingResponse(sourceFormat, model, text) {
+async function createStreamingResponse(sourceFormat, model, text) {
   const openaiResponse = createOpenAIResponse(model, text);
   const state = initState(sourceFormat);
   state.model = model;
@@ -191,7 +191,7 @@ function createStreamingResponse(sourceFormat, model, text) {
   const translatedChunks = [];
 
   for (const chunk of openaiChunks) {
-    const translated = translateResponse(FORMATS.OPENAI, sourceFormat, chunk, state);
+    const translated = await translateResponse(FORMATS.OPENAI, sourceFormat, chunk, state);
     if (translated?.length > 0) {
       for (const item of translated) {
         translatedChunks.push(formatSSE(item, sourceFormat));
@@ -199,8 +199,8 @@ function createStreamingResponse(sourceFormat, model, text) {
     }
   }
 
-  // Flush remaining events
-  const flushed = translateResponse(FORMATS.OPENAI, sourceFormat, null, state);
+  // Flush remaining
+  const flushed = await translateResponse(FORMATS.OPENAI, sourceFormat, null, state);
   if (flushed?.length > 0) {
     for (const item of flushed) {
       translatedChunks.push(formatSSE(item, sourceFormat));

@@ -450,6 +450,14 @@ export const PROVIDER_MODELS = {
     { id: "qwen3-coder-plus", name: "Qwen3 Coder Plus" },
     { id: "glm-4.7", name: "GLM 4.7" },
   ],
+  "qwen-cloud": [
+    { id: "qwen-plus", name: "Qwen Plus" },
+    { id: "qwen-max", name: "Qwen Max" },
+    { id: "qwen-turbo", name: "Qwen Turbo" },
+    { id: "qwen3-coder-plus", name: "Qwen3 Coder Plus" },
+    { id: "qwen3-235b-a22b-instruct-2507", name: "Qwen3 235B A22B Instruct" },
+    { id: "qwen-long", name: "Qwen Long" },
+  ],
   "volcengine-ark": [
     { id: "Doubao-Seed-2.0-Code", name: "Doubao-Seed-2.0-Code" },
     { id: "Doubao-Seed-2.0-pro", name: "Doubao-Seed-2.0-pro" },
@@ -599,6 +607,7 @@ export const PROVIDER_MODELS = {
   ],
   nvidia: [
     { id: "minimaxai/minimax-m2.7", name: "Minimax M2.7" },
+    { id: "z-ai/glm-5.2", name: "GLM 5.2" },
     { id: "z-ai/glm4.7", name: "GLM 4.7" },
     { id: "nvidia/nv-embedqa-e5-v5", name: "NV EmbedQA E5 v5", type: "embedding" },
     // STT models

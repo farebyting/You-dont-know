@@ -28,8 +28,11 @@ export async function OPTIONS() {
 }
 
 export async function POST_handler(req, res) {  
+  console.log("[CHAT ROUTE] POST_handler entered");
   // Fallback to local handling
+  console.log("[CHAT ROUTE] ensuring initialized...");
   await ensureInitialized();
+  console.log("[CHAT ROUTE] initialized OK");
   
   const fullUrl = `${req.protocol}://${req.get('host')}${req.originalUrl}`;
   const webReq = new Request(fullUrl, {
@@ -37,7 +40,9 @@ export async function POST_handler(req, res) {
     headers: new Headers(req.headers),
     body: req.method !== 'GET' && req.method !== 'HEAD' ? JSON.stringify(req.body) : undefined
   });
-  
-  return await handleChat(webReq);
+  console.log("[CHAT ROUTE] calling handleChat...");
+  const result = await handleChat(webReq);
+  console.log("[CHAT ROUTE] handleChat returned, status:", result?.status);
+  return result;
 }
 

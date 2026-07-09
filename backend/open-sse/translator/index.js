@@ -28,33 +28,39 @@ export function register(from, to, requestFn, responseFn) {
 }
 
 // Lazy load translators (called once on first use)
-function ensureInitialized() {
+async function ensureInitialized() {
   if (initialized) return;
   initialized = true;
 
-  // Request translators - sync require pattern for bundler
-  require("./request/claude-to-openai.js");
-  require("./request/openai-to-claude.js");
-  require("./request/gemini-to-openai.js");
-  require("./request/openai-to-gemini.js");
-  require("./request/openai-to-vertex.js");
-  require("./request/antigravity-to-openai.js");
-  require("./request/openai-responses.js");
-  require("./request/openai-to-kiro.js");
-  require("./request/openai-to-cursor.js");
-  require("./request/openai-to-ollama.js");
-  require("./request/openai-to-commandcode.js");
+  console.log("[translator] Initializing translators...");
 
-  // Response translators
-  require("./response/claude-to-openai.js");
-  require("./response/openai-to-claude.js");
-  require("./response/gemini-to-openai.js");
-  require("./response/openai-to-antigravity.js");
-  require("./response/openai-responses.js");
-  require("./response/kiro-to-openai.js");
-  require("./response/cursor-to-openai.js");
-  require("./response/ollama-to-openai.js");
-  require("./response/commandcode-to-openai.js");
+  // Request translators - dynamic import pattern
+  await Promise.all([
+    import("./request/claude-to-openai.js"),
+    import("./request/openai-to-claude.js"),
+    import("./request/gemini-to-openai.js"),
+    import("./request/openai-to-gemini.js"),
+    import("./request/openai-to-vertex.js"),
+    import("./request/antigravity-to-openai.js"),
+    import("./request/openai-responses.js"),
+    import("./request/openai-to-kiro.js"),
+    import("./request/openai-to-cursor.js"),
+    import("./request/openai-to-ollama.js"),
+    import("./request/openai-to-commandcode.js"),
+
+    // Response translators
+    import("./response/claude-to-openai.js"),
+    import("./response/openai-to-claude.js"),
+    import("./response/gemini-to-openai.js"),
+    import("./response/openai-to-antigravity.js"),
+    import("./response/openai-responses.js"),
+    import("./response/kiro-to-openai.js"),
+    import("./response/cursor-to-openai.js"),
+    import("./response/ollama-to-openai.js"),
+    import("./response/commandcode-to-openai.js")
+  ]);
+
+  console.log("[translator] Registries loaded.");
 }
 
 // Strip specific content types from messages (explicit opt-in via strip[] in PROVIDER_MODELS)
@@ -75,8 +81,8 @@ function stripContentTypes(body, stripList = []) {
 }
 
 // Translate request: source -> openai -> target
-export function translateRequest(sourceFormat, targetFormat, model, body, stream = true, credentials = null, provider = null, reqLogger = null, stripList = [], connectionId = null, clientTool = null) {
-  ensureInitialized();
+export async function translateRequest(sourceFormat, targetFormat, model, body, stream = true, credentials = null, provider = null, reqLogger = null, stripList = [], connectionId = null, clientTool = null) {
+  await ensureInitialized();
   let result = body;
 
   // Strip explicit content types (opt-in via strip[] in PROVIDER_MODELS entry)
@@ -150,8 +156,8 @@ export function translateRequest(sourceFormat, targetFormat, model, body, stream
 }
 
 // Translate response chunk: target -> openai -> source
-export function translateResponse(targetFormat, sourceFormat, chunk, state) {
-  ensureInitialized();
+export async function translateResponse(targetFormat, sourceFormat, chunk, state) {
+  await ensureInitialized();
   // If same format, return as-is
   if (sourceFormat === targetFormat) {
     return [chunk];
@@ -175,7 +181,8 @@ export function translateResponse(targetFormat, sourceFormat, chunk, state) {
 
   // Step 2: openai -> source (if source is not openai)
   if (sourceFormat !== FORMATS.OPENAI) {
-    const fromOpenAI = responseRegistry.get(`${FORMATS.OPENAI}:${sourceFormat}`);
+    const key = `${FORMATS.OPENAI}:${sourceFormat}`;
+    const fromOpenAI = responseRegistry.get(key);
     if (fromOpenAI) {
       const finalResults = [];
       for (const r of results) {

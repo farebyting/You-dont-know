@@ -167,6 +167,19 @@ export const TABLES = {
     unique: ["email", "provider"],
     indexes: ["CREATE INDEX IF NOT EXISTS idx_cba_email ON codebuddyAccounts(email)"],
   },
+  codebuddyEmailBurnlist: {
+    // Permanent registry of every email ever generated for Cloudflare signup.
+    // Survives deletion of the codebuddyAccounts row, so an alias is never
+    // regenerated across runs — which is what caused cross-run "password salah"
+    // failures (a reused email whose CF account still holds an old password).
+    columns: {
+      email: "TEXT PRIMARY KEY",
+      alias: "TEXT",
+      provider: "TEXT",
+      createdAt: "TEXT NOT NULL",
+    },
+    indexes: ["CREATE INDEX IF NOT EXISTS idx_cbeb_alias ON codebuddyEmailBurnlist(alias)"],
+  },
   codebuddyJobs: {
     columns: {
       id: "TEXT PRIMARY KEY",

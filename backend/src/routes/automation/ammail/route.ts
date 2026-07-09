@@ -4,8 +4,10 @@ import { getAmmailClientFromSettings } from "../../../lib/automation/ammailClien
 import { listAmmailOtps, deleteAmmailOtpsBulk } from "../../../lib/db/index.js";
 import crypto from "crypto";
 import fs from "fs";
+import path from "path";
 import { exec } from "child_process";
 import { promisify } from "util";
+import { fileURLToPath } from "url";
 
 const execAsync = promisify(exec);
 
@@ -243,7 +245,9 @@ export async function POST_handler(req, res) {
         CLOUDFLARE_API_TOKEN: cf_api_token,
         CLOUDFLARE_ACCOUNT_ID: cf_account_id,
       };
-      const cwd = "/home/data/Project/9router/tempmail";
+      // ponytail: resolved relative to project root; switch to a DB setting if path needs to be configurable
+      const cwd = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../tempmail");
+      if (!fs.existsSync(cwd)) fs.mkdirSync(cwd, { recursive: true });
 
       try {
         // 1. Resolve D1 database
@@ -427,8 +431,8 @@ export async function POST_handler(req, res) {
     if (action === "inbox-create") {
       const { alias, domain } = body;
       try {
-        const res = await client.createInbox(alias, domain);
-        return res.json({ ok: true, inbox: res.inbox });
+        const inboxData = await client.createInbox(alias, domain);
+        return res.json({ ok: true, inbox: inboxData.inbox });
       } catch (e) {
         return res.status(502).json({ error: e.message || String(e) });
       }
@@ -464,8 +468,8 @@ export async function POST_handler(req, res) {
     // ── Action: Webhook Test ─────────────────────────────────────────
     if (action === "webhook-test") {
       try {
-        const res = await client.testWebhook();
-        return res.json({ ok: true, result: res });
+        const testData = await client.testWebhook();
+        return res.json({ ok: true, result: testData });
       } catch (e) {
         return res.status(502).json({ error: e.message || String(e) });
       }

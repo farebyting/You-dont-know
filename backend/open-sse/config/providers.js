@@ -84,6 +84,13 @@ export const PROVIDERS = {
     tokenUrl: "https://chat.qwen.ai/api/v1/oauth2/token",
     authUrl: "https://chat.qwen.ai/api/v1/oauth2/device/code"
   },
+  // Qwen Cloud (home.qwencloud.com) — DashScope intl OpenAI-compatible chat endpoint.
+  // Auth: bearer `sk-...` API key harvested by the qwen_signup.py automation.
+  "qwen-cloud": {
+    baseUrl: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions",
+    format: "openai",
+    timeoutMs: 90 * 1000
+  },
   iflow: {
     baseUrl: "https://apis.iflow.cn/v1/chat/completions",
     format: "openai",

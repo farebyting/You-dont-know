@@ -93,6 +93,38 @@ export async function markCanvaEnrolled(id, value = 1) {
   db.run("UPDATE codebuddyAccounts SET canvaEnrolled = ?, apiKeyStatus = 'enrolled_canva', lastError = '' WHERE id = ?", [value, id]);
 }
 
+// --- CodeBuddy Email Burn-list (anti cross-run reuse) ---
+
+export async function isEmailBurned(email) {
+  const db = await getAdapter();
+  const row = db.get("SELECT 1 FROM codebuddyEmailBurnlist WHERE email = ? LIMIT 1", [String(email || "").trim().toLowerCase()]);
+  return !!row;
+}
+
+// Insert a used email. Idempotent (IGNORE on conflict) so re-adding the same
+// email is harmless. Intentionally never deleted — this is a permanent ledger.
+export async function addEmailToBurnlist(email, alias = "", provider = "") {
+  const db = await getAdapter();
+  const now = new Date().toISOString();
+  db.run(
+    `INSERT OR IGNORE INTO codebuddyEmailBurnlist (email, alias, provider, createdAt) VALUES (?, ?, ?, ?)`,
+    [String(email || "").trim().toLowerCase(), String(alias || "").toLowerCase(), provider || "", now]
+  );
+}
+
+// One-time backfill: copy every email already in codebuddyAccounts into the
+// burn-list so the cross-run reuse guard covers pre-existing accounts too.
+// Cheap and idempotent (INSERT OR IGNORE) — safe to call on every generate run.
+export async function seedBurnlistFromAccounts() {
+  const db = await getAdapter();
+  const now = new Date().toISOString();
+  db.run(
+    `INSERT OR IGNORE INTO codebuddyEmailBurnlist (email, alias, provider, createdAt)
+     SELECT LOWER(TRIM(email)), LOWER(ammailAlias), COALESCE(provider, 'codebuddy'), ? FROM codebuddyAccounts`,
+    [now]
+  );
+}
+
 // --- CodeBuddy Jobs ---
 
 export async function createCodeBuddyJob(id, type, count) {
